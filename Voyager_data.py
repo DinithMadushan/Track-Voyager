@@ -1,6 +1,8 @@
 # voyager_data.py
 
-# === Historical + Annual Interpolated Voyager 1 Data ===
+import numpy as np
+
+# === Historical + Projected Voyager 1 Data ===
 VOYAGER_EVENTS = [
     {"year": 1977, "event": "Launch", "coords": (0, 0, 0)},
     {"year": 1978, "event": "Cruise", "coords": (2.5e7, 1e6, 0)},
@@ -28,4 +30,72 @@ VOYAGER_EVENTS = [
     {"year": 2015, "event": "Interstellar Cruise", "coords": (2.0e10, 2.5e9, 1.2e9)},
     {"year": 2020, "event": "Interstellar Cruise", "coords": (2.2e10, 2.8e9, 1.4e9)},
     {"year": 2025, "event": "Current Position", "coords": (2.4e10, 3e9, 1.5e9)},
+    # Projected positions (linear extrapolation based on recent velocity)
+    {"year": 2030, "event": "Projected", "coords": (2.64e10, 3.3e9, 1.65e9)},
+    {"year": 2035, "event": "Projected", "coords": (2.88e10, 3.6e9, 1.8e9)},
+    {"year": 2040, "event": "Projected", "coords": (3.12e10, 3.9e9, 1.95e9)},
+    {"year": 2045, "event": "Projected", "coords": (3.36e10, 4.2e9, 2.1e9)},
+    {"year": 2050, "event": "Deep Interstellar", "coords": (3.6e10, 4.5e9, 2.25e9)},
 ]
+
+# Pre-compute arrays for fast lookup
+YEARS = np.array([e['year'] for e in VOYAGER_EVENTS])
+COORDS = np.array([e['coords'] for e in VOYAGER_EVENTS])
+
+# Compute segment velocities (km/year)
+delta_years = np.diff(YEARS)
+VELS = np.diff(COORDS, axis=0) / delta_years[:, np.newaxis]
+
+def get_position_and_velocity(year):
+    """
+    Interpolate position and velocity at given year.
+    """
+    if len(VELS) == 0:
+        return COORDS[0], np.zeros(3)
+    if year <= YEARS[0]:
+        return COORDS[0], np.zeros(3)
+    if year >= YEARS[-1]:
+        # Extrapolate using last velocity
+        last_pos = COORDS[-1]
+        last_vel = VELS[-1]
+        delta_t = year - YEARS[-1]
+        pos = last_pos + last_vel * delta_t
+        return pos, last_vel
+    
+    # Find segment
+    idx = np.searchsorted(YEARS, year) - 1
+    if idx < 0 or idx >= len(VELS):
+        return COORDS[0], np.zeros(3)
+    t = (year - YEARS[idx]) / (YEARS[idx+1] - YEARS[idx])
+    pos = COORDS[idx] + t * (COORDS[idx+1] - COORDS[idx])
+    vel = VELS[idx]
+    return pos, vel
+
+def simulate_future(start_year, years_ahead=10, speed_factor=1.0, noise_std=0.01):
+    """
+    Simulate future trajectory.
+    - speed_factor: multiply velocity
+    - noise_std: relative noise per year
+    """
+    pos, vel = get_position_and_velocity(start_year)
+    sim_years = np.arange(start_year, start_year + years_ahead + 1)
+    sim_pos = np.zeros((len(sim_years), 3))
+    sim_pos[0] = pos
+    current_vel = vel * speed_factor
+    
+    for i in range(1, len(sim_years)):
+        delta_t = sim_years[i] - sim_years[i-1]
+        noise = np.random.normal(0, noise_std * np.linalg.norm(current_vel), 3)
+        current_vel += noise  # Small perturbation
+        sim_pos[i] = sim_pos[i-1] + current_vel * delta_t
+    
+    return sim_years, sim_pos
+
+def heliocentric_distance(pos):
+    """Distance from Sun in AU (1 AU = 1.496e8 km)"""
+    dist_km = np.linalg.norm(pos)
+    return dist_km / 1.496e8
+
+def speed_km_s(vel_km_year):
+    """Convert velocity from km/year to km/s"""
+    return np.linalg.norm(vel_km_year) / (365.25 * 24 * 3600)
